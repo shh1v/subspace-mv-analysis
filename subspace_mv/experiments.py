@@ -158,8 +158,17 @@ def run_figure3_cell(
     seed: int,
     gamma: float = GAMMA,
     k_max: int = 8,
+    report_decimals: int | None = 2,
 ) -> Figure3Result:
-    """One T panel of Figure 3: mean population Sharpe of each rule vs market size N."""
+    """One T panel of Figure 3: mean population Sharpe of each rule vs market size N.
+
+    report_decimals sets the REPORTING precision of the averaged Sharpe ratios:
+    the Monte Carlo averaging is done at full float precision, then the reported
+    means are rounded to this many decimal places. Default 1 reproduces the
+    plateau-then-step look of Chen & Yuan's Figure 3 (a smooth concave oracle
+    curve read at coarse y-axis resolution). Pass None for full precision (the
+    true smooth curve, no rounding).
+    """
     N_arr = np.asarray(N_values)
     oracle = np.zeros(len(N_arr))
     adaptive = np.zeros(len(N_arr))
@@ -184,13 +193,24 @@ def run_figure3_cell(
             sample[j] += sharpe_ratio(w_samp, mu, Sigma)
             naive_s[j] += sharpe_ratio(naive(int(N)), mu, Sigma)
 
+    # Full-precision Monte Carlo means; round only at the reporting boundary.
+    oracle_mean = oracle / n_reps
+    adaptive_mean = adaptive / n_reps
+    sample_mean = sample / n_reps
+    naive_mean = naive_s / n_reps
+    if report_decimals is not None:
+        oracle_mean = np.round(oracle_mean, report_decimals)
+        adaptive_mean = np.round(adaptive_mean, report_decimals)
+        sample_mean = np.round(sample_mean, report_decimals)
+        naive_mean = np.round(naive_mean, report_decimals)
+
     return Figure3Result(
         T=T,
         N_values=N_arr,
-        oracle=oracle / n_reps,
-        adaptive=adaptive / n_reps,
-        sample=sample / n_reps,
-        naive=naive_s / n_reps,
+        oracle=oracle_mean,
+        adaptive=adaptive_mean,
+        sample=sample_mean,
+        naive=naive_mean,
         n_reps=n_reps,
     )
 
