@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "subspace-mv-analysis"
+version = "0.1.0"
+description = "Replication of Chen & Yuan (2016) Section 3.1 simulation experiments"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy==2.4.4",
+    "scipy==1.17.1",
+    "pandas==3.0.2",
+    "matplotlib==3.10.8",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0"]
+
+[tool.setuptools]
+packages = ["subspace_mv"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "slow: Monte Carlo simulation-level regression tests (deselect with -m 'not slow')",
+    "network: requires downloading the Kenneth French data",
+]
