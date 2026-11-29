@@ -22,7 +22,7 @@ def plot_figure2(results: list[Figure2Result], path: str | Path) -> None:
     """Figure 2: relative efficiency vs dim(P) for the six (N, T) cells."""
     Ns = [25, 100]
     Ts = [60, 120, 240]
-    fig, axes = plt.subplots(3, 2, figsize=(10, 11))
+    fig, axes = plt.subplots(3, 2, figsize=(10, 8))
     lookup = {(r.N, r.T): r for r in results}
     for row, T in enumerate(Ts):
         for col, N in enumerate(Ns):
@@ -43,7 +43,7 @@ def plot_figure2(results: list[Figure2Result], path: str | Path) -> None:
 
 def plot_figure3(results: list[Figure3Result], path: str | Path) -> None:
     """Figure 3: Sharpe ratio vs market size for T = 60, 120, 240, 360."""
-    fig, axes = plt.subplots(2, 2, figsize=(11, 9))
+    fig, axes = plt.subplots(2, 2, figsize=(11, 8))
     for ax, r in zip(axes.ravel(), sorted(results, key=lambda x: x.T)):
         ax.plot(r.N_values, r.oracle, "-o", color="black", label="true MV (oracle)")
         ax.plot(r.N_values, r.adaptive, "--^", color="red", label="subspace MV")
