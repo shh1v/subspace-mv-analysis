@@ -40,6 +40,14 @@ class Figure2Result:
     n_reps: int
 
 
+# Figure 2 plotted d-range per market size (Chen & Yuan 2016, Fig. 2 axes):
+# N=25 panels run d = 1..25; N=100 panels run d = 1..50. The paper never plots
+# into the region d >= T where the sample covariance is singular (rank T-1) and
+# the subspace rule 1/lambda_k divides by ~0 eigenvalues. Capping here removes
+# the spurious cliff at d=T and matches the published ranges.
+FIG2_DMAX = {25: 25, 100: 50}
+
+
 def run_figure2_cell(
     N: int,
     T: int,
@@ -47,14 +55,22 @@ def run_figure2_cell(
     n_reps: int,
     seed: int,
     gamma: float = GAMMA,
+    d_max: int | None = None,
 ) -> Figure2Result:
     """One (N, T) panel of Figure 2: relative efficiency s(w_d)/s(w*) vs d.
 
-    d ranges 1..N (the full plotted range). A fresh market (B, idio) is drawn
-    per repetition, matching averaging over 1000 simulated data sets.
+    d ranges 1..d_max, where d_max defaults to the paper's plotted limit
+    (FIG2_DMAX: 25 for N=25, 50 for N=100) and is always kept < T so the
+    subspace rule never divides by a near-zero (singular) eigenvalue. A fresh
+    market (B, idio) is drawn per repetition, matching averaging over 1000
+    simulated data sets.
     """
-    d_values = np.arange(1, N + 1)
-    rel_eff_sum = np.zeros(N)
+    if d_max is None:
+        d_max = FIG2_DMAX.get(N, N)
+    # Never enter the singular region: sample cov from T months has rank <= T-1.
+    d_max = min(d_max, N, T - 1)
+    d_values = np.arange(1, d_max + 1)
+    rel_eff_sum = np.zeros(d_max)
     naive_sum = 0.0
     root = np.random.default_rng(seed)
     # Independent child streams so each rep is reproducible and decorrelated.
