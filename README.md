@@ -22,7 +22,7 @@ The adaptive `d̂` selection frequency (paper: 953/1000 at d=3) is written to
 
 ## Method summary
 
-Returns follow the three-factor model `r_t = B f_t + ε_t` (Eq. 8, α = 0):
+Returns follow the three-factor model `r_t = α + B f_t + ε_t` (Eq. 8):
 
 - **Factors** (Mkt-RF, SMB, HML) are multivariate normal, calibrated from
   Kenneth French monthly factor data, July 1963 – August 2007 inclusive
@@ -32,7 +32,17 @@ Returns follow the three-factor model `r_t = B f_t + ε_t` (Eq. 8, α = 0):
 - **Loadings** per asset: market ~ U(0.9, 1.2), SMB ~ U(−0.3, 1.4),
   HML ~ U(−0.5, 0.9), drawn independently.
 - **Idiosyncratic covariance** `Σ_ε` is diagonal with entries ~ U(0.10, 0.30).
-- **Population moments**: `μ = B μ_f`, `Σ = B Σ_f Bᵀ + Σ_ε`.
+- **Per-asset alpha** `α` (Jensen's pricing error, Eq. 9) ~ U(−0.01, 0.01)
+  percent/month by default; it enters only the mean. This makes the Figure 3
+  oracle Sharpe rise with `N` as in the paper. Pass `alpha_range=(0.0, 0.0)` for
+  the theory-faithful α = 0 case. See [`REPLICATION.md`](REPLICATION.md) §4.2.
+- **Population moments**: `μ = α + B μ_f`, `Σ = B Σ_f Bᵀ + Σ_ε`.
+
+Two corrections were needed to match the published figures, both documented in
+[`REPLICATION.md`](REPLICATION.md): capping Figure 2's `d`-range to the paper's
+plotted limits to remove a singular-covariance cliff (§4.1), and the per-asset
+alpha above (§4.2). Figure 3 also exposes a `report_decimals` knob that explains
+the paper's "stepped" oracle as a reporting-resolution artifact (§4.3).
 
 Portfolio rules: population (oracle) Markowitz, sample Markowitz (Moore–Penrose
 pseudoinverse), naive 1/N, subspace MV on the leading `d` eigenvectors of the

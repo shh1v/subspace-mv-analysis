@@ -40,11 +40,11 @@ def test_population_covariance_decomposition(calibration):
     rng = np.random.default_rng(2)
     cfg = make_sim_config(30, calibration, rng)
     mu, Sigma = population_moments(cfg)
-    # Sigma = B Sigma_f B^T + diag(idio_var) exactly.
+    # Sigma = B Sigma_f B^T + diag(idio_var) exactly (alpha enters only the mean).
     expected = cfg.B @ calibration.cov @ cfg.B.T + np.diag(cfg.idio_var)
     np.testing.assert_allclose(Sigma, expected, rtol=1e-12, atol=1e-12)
-    # mu = B mu_f exactly (alpha = 0).
-    np.testing.assert_allclose(mu, cfg.B @ calibration.mean, rtol=1e-12)
+    # mu = alpha + B mu_f exactly (Eq. 9).
+    np.testing.assert_allclose(mu, cfg.alpha + cfg.B @ calibration.mean, rtol=1e-12)
     # Symmetric and positive definite.
     np.testing.assert_allclose(Sigma, Sigma.T, atol=1e-12)
     assert np.linalg.eigvalsh(Sigma).min() > 0

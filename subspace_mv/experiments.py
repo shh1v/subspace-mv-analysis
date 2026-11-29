@@ -164,10 +164,10 @@ def run_figure3_cell(
 
     report_decimals sets the REPORTING precision of the averaged Sharpe ratios:
     the Monte Carlo averaging is done at full float precision, then the reported
-    means are rounded to this many decimal places. Default 1 reproduces the
+    means are rounded to this many decimal places (default 2). Pass None for the
+    true full-precision smooth curve. Pass 1 to reproduce the coarser
     plateau-then-step look of Chen & Yuan's Figure 3 (a smooth concave oracle
-    curve read at coarse y-axis resolution). Pass None for full precision (the
-    true smooth curve, no rounding).
+    curve read at low y-axis resolution). See REPLICATION.md Section 4.3.
     """
     N_arr = np.asarray(N_values)
     oracle = np.zeros(len(N_arr))
