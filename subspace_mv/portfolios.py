@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import numpy as np
 
-GAMMA = 1.0  # documented default risk-aversion coefficient
+GAMMA = 1.0  # documented default risk-aversion coefficient (Section 3.1 simulations)
+GAMMA_EMP = 3.0  # Section 3.2 empirical baseline (Kan-Zhou / Tu-Zhou convention)
 
 
 def sample_moments(returns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
