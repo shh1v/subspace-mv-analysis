@@ -1,13 +1,26 @@
-# Replication report: Chen & Yuan (2016), Section 3.1
+# Replication report: Chen & Yuan (2016)
 
-This document explains exactly how the simulation study of Chen & Yuan (2016),
-*Efficient Portfolio Selection in a Large Market* (Section 3.1, Figures 2–5), is
-reproduced in this repository: the model, every parameter and convention, the two
-corrections that were required to make the figures match, and a figure-by-figure
-comparison with the paper. Scientific fidelity is prioritized over visually
-matching the published plots; no parameter was tuned to hit a target. Where the
-paper is ambiguous or internally inconsistent, the assumption adopted here is
-stated explicitly.
+This document explains how the two numerical studies of Chen & Yuan (2016),
+*Efficient Portfolio Selection in a Large Market*, are reproduced in this
+repository:
+
+- **Part A — Section 3.1 (simulations, Figures 2–5).** The three-factor
+  Monte Carlo study. Covered in Sections 1–7 below.
+- **Part B — Section 3.2 (empirical illustrations, Figure 6 and Table 1).** The
+  Fama–French rolling-window study comparing seven portfolio rules. Covered in
+  Sections 8–15 below.
+
+Scientific fidelity is prioritized over visually matching the published plots; no
+parameter is tuned to hit a target. Where the paper is ambiguous or internally
+inconsistent, the assumption adopted here is stated explicitly.
+
+---
+
+# Part A — Section 3.1 (simulations)
+
+This part explains the simulation model, every parameter and convention, the two
+corrections required to make the figures match, and a figure-by-figure comparison
+with the paper.
 
 Default run configuration (unless noted):
 
@@ -366,7 +379,274 @@ Monte Carlo regression suite.
   tolerance bands, not exact equality, and none hardcode expected outputs into the
   simulation.
 
-**Action item (not yet done):** update `test_population_covariance_decomposition` to
-assert `mu = alpha + B mu_f` (or to run with `alpha_range=(0.0, 0.0)` where the
-exact `mu = B mu_f` identity is intended). This is a test fix, deliberately left for
-explicit approval since it is outside a documentation change.
+- The unit suite asserts the current model exactly, including
+  `test_population_covariance_decomposition`, which checks `mu = alpha + B mu_f`
+  (Eq. 9) and `Sigma = B Sigma_f B^T + diag(idio_var)` (alpha enters only the mean).
+
+---
+
+# Part B — Section 3.2 (empirical illustrations)
+
+This part documents the Fama–French rolling-window study: the data, the seven
+portfolio rules and their covariance conventions, the rolling methodology, how
+Figure 6 and Table 1 are produced, and a comparison of the reproduced numbers with
+the published ones. The code lives in `subspace_mv/empirical_data.py`,
+`empirical_portfolios.py`, `empirical_experiments.py`, and `empirical_plots.py`,
+driven by `scripts/download_data.py`, `scripts/run_empirical.py`, and
+`scripts/run_figure6.py`.
+
+Default run configuration:
+
+```
+python -m scripts.download_data --out data/empirical
+python -m scripts.run_empirical  --data data/empirical --out results_empirical
+python -m scripts.run_figure6    --data data/empirical --out results_empirical
+```
+
+with the risk-aversion baseline `gamma = 3`.
+
+## 8. Data
+
+### 8.1 Source and selection
+
+The investment universes are the Kenneth French 25 (5×5) and 100 (10×10) portfolios
+formed on size and book-to-market. Chen & Yuan explicitly use the **equal-weighted**
+monthly returns, so `empirical_data.parse_monthly_block` reads the
+`"Average Equal Weighted Returns -- Monthly"` block of each portfolio file, never
+the value-weighted block. `test_parse_equal_weighted_block_not_value_weighted` pins
+this selection. The risk-free rate is the `RF` column of
+`F-F_Research_Data_Factors` (`parse_rf`).
+
+### 8.2 Processing
+
+- **Units.** French publishes returns and RF in percent; they are divided by 100 to
+  decimals.
+- **Excess returns.** `excess = portfolio_return − RF`, aligned on the common
+  monthly `YYYYMM` index (`_align_and_build`).
+- **Missing values.** The sentinels `-99.99` and `-999` become `NaN`.
+- **Window.** Data are retained from January 1941 (the evaluation start January 1961
+  minus the longest 240-month estimation window) through December 2010, and the
+  evaluation sample is clipped at December 2010 so no later observation can enter it.
+- **Evaluation period.** January 1961 – December 2010 = exactly 600 months.
+
+### 8.3 Provenance and persistence
+
+`scripts/download_data.py` writes the raw CSVs under `data/empirical/raw/`, the
+processed decimal data under `data/empirical/processed/`, and a `provenance.json`
+recording the source URLs, the UTC download timestamp, the data vintage string
+pulled from the file header, and SHA-256 checksums of each raw archive. The raw
+archives are regenerable from these URLs and checksums, so they are gitignored; the
+processed decimal data and the provenance record are tracked so the experiments run
+offline and reproducibly.
+
+### 8.4 Data-vintage limitation
+
+The French library is updated continuously. The archive used here is the
+**202609 CRSP vintage** (recorded in `provenance.json`), not the ~2010-era vintage
+Chen & Yuan used. Equal-weighted small-cap and high-book-to-market portfolios are
+revised retroactively (delisting, restatement), and the 100-portfolio set has sparse
+early history, so numerical differences from the paper are expected and are
+documented in Section 14 rather than removed by tuning.
+
+### 8.5 Missing-data handling for the 100-portfolio universe
+
+The 25-portfolio set has **no** missing observations over the retained period
+(`test_real_25_portfolios_complete`). The 100-portfolio set does: some size/book
+cells lack early history, so a 240-month window in the early 1960s can be missing up
+to ~13 of the 100 assets. At each rolling window the engine uses the subset of
+assets with complete data over **both** the estimation window and the evaluation
+month (`_available_mask`); `N` is the count of available assets in that window
+(87–100 across the evaluation for the 100-set). This is the standard treatment, it
+never divides by a missing value, and it keeps `T = 60 < N` for the 100-set, which
+drives the paper's NA entries (Section 10).
+
+## 9. The seven portfolio rules
+
+All rules are in `empirical_portfolios.py`. `gamma` is the risk aversion (default
+`GAMMA_EMP = 3`). Sharpe ratios are γ-invariant; the combination coefficients and
+the realized returns are not, so γ is explicit.
+
+### 9.1 Covariance conventions (centralized)
+
+Three covariances, all built from one window, with their relationships pinned by
+`test_cov_conventions_relationships`:
+
+| Symbol | Definition | Divisor | Used by |
+| --- | --- | --- | --- |
+| `S_{T-1}` | `cov_ddof1` | T − 1 | Chen & Yuan standard; Sample MV, Subspace MV |
+| `S_T` | `cov_ml = (T-1)/T · S_{T-1}` | T | KZ, Tu–Zhou quadratic forms |
+| `S_tilde` | `cov_tilde = (T-1)/(T-N-2) · S_{T-1} = T/(T-N-2) · S_T` | — | PJ, unbiased sample MV in S&N |
+
+`S_tilde` requires `T > N + 2`; `cov_tilde` raises otherwise
+(`test_cov_tilde_requires_T_gt_N_plus_2`).
+
+### 9.2 Incomplete beta and the adjusted squared Sharpe
+
+KZ, S&N and KZ&N use the Kan–Zhou (2007) Eq. (51) adjusted squared-Sharpe estimator
+`squared_sharpe_adjusted`, which contains the **unregularized** incomplete beta
+`B_x(a,b)`. SciPy's `betainc(a,b,x)` is the **regularized** `I_x(a,b)`, so
+`unregularized_incomplete_beta` multiplies by `beta(a,b)`
+(`test_unregularized_incomplete_beta_matches_scipy`). The adjusted estimator shrinks
+the raw plug-in squared Sharpe toward zero
+(`test_adjusted_squared_sharpe_shrinks_toward_zero`).
+
+### 9.3 The rules
+
+- **A. Sample MV** — `w = (1/γ) S_{T-1}^+ μ̂`, Moore–Penrose pseudoinverse so it is
+  defined even when `N ≥ T` (`sample_mv`; `test_sample_mv_handles_singular_covariance`).
+- **B. Naive** — `w = 1/N` (`naive_weights`).
+- **C. Subspace MV** — the leading-`d` eigenportfolios of `S_{T-1}` reused from the
+  Section 3.1 `portfolios.subspace_mv`; `d` is either fixed (Figure 6) or chosen per
+  month by the corrected Bai–Ng ICp1 (`estimate_num_factors`, `k_max = 8`).
+- **D. PJ (Jorion 1986)** — Bayes–Stein three-component rule on `S_tilde`: shrink
+  the mean toward the minimum-variance grand mean `μ_g` by `v`, inflate the
+  covariance to `Σ_BS`, then `w = (1/γ) Σ_BS^{-1} μ_BS` (`jorion_pj`).
+- **E. KZ (Kan–Zhou 2007)** — the adjusted three-fund rule
+  `w = (c3/γ)[η S_T^{-1} μ̂ + (1−η) μ_g S_T^{-1} 1]`, combining the sample tangency
+  and global-minimum-variance portfolios with the risk-free asset. The weight lies
+  in `span{S_T^{-1}μ̂, S_T^{-1}1}` (`test_kan_zhou_three_fund_combines_tangency_and_gmv`).
+- **F. S&N (Tu–Zhou 2011)** — `w = (1−δ) w_N + δ w_bar` combining the unbiased
+  sample MV `w_bar = (1/γ) S_tilde^{-1} μ̂` with 1/N, with `δ = π1/(π1+π2)`.
+- **G. KZ&N (Tu–Zhou 2011)** — `w = (1−δ_k) w_N + δ_k w_KZ` combining KZ with 1/N,
+  with `δ_k = (π1−π13)/(π1−2π13+π3)` from Tu–Zhou Eqs. (13)–(14), using the same
+  adjusted squared Sharpe, `η`, `μ_g`, and `S_T` convention as KZ.
+
+### 9.4 Deviation from the task brief's printed `c1`
+
+The task brief gives the S&N coefficient as `c1 = 2(T-N-2)/((T-N-1)(T-N-4))`. This
+drops the `(T-2)` factor and is an apparent transcription slip: Tu–Zhou (2011)
+Eq. (10) and Chen–Yuan Appendix D both define
+`c1 = (T-2)(T-N-2)/((T-N-1)(T-N-4))`. The published form is used
+(`empirical_portfolios.tu_zhou_sn`). With the brief's version `π2` turns negative
+and `δ` explodes to order 10³; with the published `c1`, S&N tracks Sample MV as the
+paper reports.
+
+### 9.5 Numerical safeguards (documented, not silent)
+
+- Combination coefficients `δ`, `δ_k` are **not** clipped to `[0,1]`; the raw
+  estimated values are used, per the brief.
+- The adjusted squared Sharpe is floored at 0 before forming `η` (a squared Sharpe
+  cannot be negative); this is a guard against sampling noise in the bias
+  correction, not a change to the cited formula.
+- Sample MV uses a pseudoinverse; the four covariance-inverse rules use a genuine
+  inverse and are only invoked when `T > N + 2`.
+
+## 10. Rolling-window methodology
+
+`empirical_experiments.run_rolling` implements the Section 3.2 / DeMiguel et al.
+(2009) rolling scheme for one universe and one window length:
+
+- For each evaluation month `t` in [1961-01, 2010-12], weights are estimated from
+  the strictly preceding window `r[t−T], …, r[t−1]` only, then applied to month
+  `t`'s excess returns: `r_p,t = w' r_t`. No look-ahead
+  (`test_look_ahead_free_weights_independent_of_future`,
+  `test_first_eval_month_uses_exactly_preceding_T`).
+- Weights are applied to the raw (non-normalized) excess returns — no Eq.(1)
+  normalization, no transaction costs, no leverage limit — matching the paper's
+  recorded-return convention.
+- **Historical Sharpe** `SR = mean / std(ddof=1)`, **not** annualized
+  (`historical_sharpe`; `test_historical_sharpe_not_annualized`). NaN months are
+  dropped before the ratio is formed.
+- A strategy that is inapplicable for a window contributes `NaN` for that month; if
+  it is inapplicable across the whole evaluation its reported Sharpe is `NaN` (NA).
+
+## 11. Figure 6 (`results_empirical/figure6.{png,csv}`)
+
+Six panels: 25-portfolio and 100-portfolio universes × `T ∈ {60, 120, 240}`. Each
+panel plots the fixed-`d` subspace-MV historical Sharpe against `d` (solid, markers)
+and a dashed horizontal line at the adaptive Bai–Ng subspace Sharpe
+(`run_figure6_cell`, `plot_figure6`). The displayed `d`-axis runs 1..25 for the
+25-set and 1..60 for the 100-set (`FIG6_DMAX`). For the 100-set with `T = 60`, each
+window's `d` is internally capped at the positive-eigenvalue/rank limit
+`min(N_avail, T−1)`, so the axis can show 60 while the evaluated dimensions respect
+the rank limit and never divide by a numerically zero eigenvalue.
+
+## 12. Table 1 (`results_empirical/table1.{csv,txt}`)
+
+`build_table1` runs the full rolling evaluation for all six (universe, T) cells and
+reports the historical Sharpe of each of the seven strategies; the subspace entry is
+the **adaptive** (per-month Bai–Ng) strategy, matching Figure 6's dashed benchmark.
+`compare_to_published` writes `table1_comparison.csv` with the reproduced value, the
+published value, and the absolute difference for inspection. The NA cells for
+N=100, T=60 are produced automatically by the applicability rule (Section 10).
+
+## 13. Diagnostics and sensitivity
+
+- `diag_dhat_over_time.png` — the selected `d̂` across the 600 rolling windows,
+  per universe, with the 5–7 band shaded.
+- `diag_dhat_frequency.png` — the distribution of selected `d̂` over the evaluation
+  period, highlighting `d = 5` and the 5–7 range; also in `dhat_selection.json`.
+- `diag_sharpe_heatmap.png` — the seven strategies' Sharpe ratios across N and T.
+- `diag_cumulative_wealth.png` — an **additional** diagnostic (not a paper figure):
+  cumulative wealth of Sample MV, Naive, and Subspace MV on excess returns, labelled
+  as a diagnostic.
+- `gamma_sensitivity.csv` — the baseline is `gamma = 3` (the conventional Kan–Zhou /
+  Tu–Zhou specification; Chen & Yuan do not state their γ, so this is a clearly
+  labelled baseline, not a claim about the authors' exact setting). The combination
+  strategies are also run at `gamma = 1` and `gamma = 5`. Sharpe ratios of
+  γ-invariant rules (Sample MV, Naive, Subspace MV) are unchanged across γ, as
+  expected; the combination-rule Sharpe ratios shift mildly because their estimated
+  δ depends on γ.
+
+## 14. Reproduced vs published Table 1, and known discrepancies
+
+Reproduced historical Sharpe at γ = 3 (from `table1.txt`), published values in
+parentheses:
+
+| Universe | T | Sample MV | Naive | S&N | KZ | KZ&N | PJ | Subspace MV |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 | 60 | 0.25 (0.21) | 0.14 (0.13) | 0.26 (0.21) | 0.27 (0.21) | 0.27 (0.21) | 0.27 (0.22) | **0.14 (0.25)** |
+| 25 | 120 | 0.32 (0.32) | 0.14 (0.14) | 0.33 (0.33) | 0.32 (0.33) | 0.32 (0.33) | 0.33 (0.33) | **0.21 (0.30)** |
+| 25 | 240 | 0.28 (0.36) | 0.14 (0.15) | 0.27 (0.36) | 0.26 (0.36) | 0.26 (0.36) | 0.27 (0.35) | **0.26 (0.35)** |
+| 100 | 60 | 0.17 (0.13) | 0.14 (0.13) | NA (NA) | NA (NA) | NA (NA) | NA (NA) | 0.14 (0.16) |
+| 100 | 120 | 0.08 (0.10) | 0.14 (0.14) | 0.13 (0.14) | 0.09 (0.10) | 0.12 (0.12) | 0.09 (0.08) | **0.19 (0.23)** |
+| 100 | 240 | 0.16 (0.22) | 0.14 (0.15) | 0.18 (0.24) | 0.17 (0.25) | 0.18 (0.26) | 0.17 (0.25) | **0.19 (0.25)** |
+
+What reproduces and what does not:
+
+1. **Naive 1/N matches to ±0.01** everywhere — it depends only on the returns, so it
+   is the tightest check that the data pipeline (equal-weighted, decimal, excess) is
+   correct.
+2. **NA entries reproduce exactly** for N=100, T=60: `T = 60 < N + 2`, so the four
+   covariance-inverse rules are not applicable.
+3. **Sample MV, S&N, KZ, KZ&N, PJ** reproduce the published values closely at
+   T = 120 (within ≈0.01–0.02 for the 25-set, ≈0.00–0.02 for the 100-set). At
+   T = 240 they come in ≈0.06–0.10 below the paper; the direction is uniform across
+   rules and universes, consistent with a data-vintage level shift rather than a
+   per-rule formula error.
+4. **Subspace MV is the largest and most systematic discrepancy** — roughly 0.09–0.11
+   below the published value for the 25-set and 0.02–0.06 below for the 100-set. The
+   evidence that the construction is nonetheless correct is in Figure 6: the
+   fixed-`d` curves have the paper's shape and peak location (e.g. the 25-set,
+   T = 120 curve peaks near 0.36 at `d ≈ 11`, as in the paper), but sit uniformly
+   ~0.07–0.09 lower at a given `d`, and the adaptive benchmark that Table 1 reports
+   inherits that level gap. We attribute this to the data vintage (Section 8.4) —
+   the equal-weighted small-cap/high-BM portfolios most relevant to the leading
+   eigenportfolios are exactly those most revised across vintages — and document it
+   here rather than tuning it away.
+5. **`d̂` selection** (`dhat_selection.json`). For the 25-portfolio universe the
+   selected dimension is concentrated in the 5–7 range (61%, 65%, and 91% of months
+   at T = 60/120/240), matching the paper's "typically between five and seven." The
+   paper's stronger claim that `d̂ = 5` occurs nearly 50% of the time holds only at
+   N=100, T=240 (37%) and is weaker elsewhere (≈9–22%): on this vintage the ICp1
+   argmin spreads over 4–8 and the modal value is 6 rather than 5. This is the same
+   vintage sensitivity as the Sharpe-level gap and is reported, not forced.
+
+## 15. Section 3.2 unresolved assumptions and ambiguities
+
+1. **Risk aversion γ.** Chen & Yuan do not state the empirical γ. `gamma = 3` is used
+   as a clearly labelled baseline (the conventional Kan–Zhou / Tu–Zhou value), with
+   γ = 1 and γ = 5 as sensitivity checks in `gamma_sensitivity.csv`. No claim is made
+   that γ = 3 is the authors' exact setting.
+2. **Data vintage.** The 202609 CRSP vintage differs from the paper's ~2010 vintage;
+   see Sections 8.4 and 14. This is the leading source of the numerical gaps.
+3. **T = 360 vs T = 240.** The prose preceding Table 1 mentions T = 360, but the
+   published Table 1 and Figure 6 both use T = 240. The implementation follows the
+   actual table and figure (T ∈ {60, 120, 240}); the textual inconsistency is noted.
+4. **Missing-data policy (100-set).** The available-asset subset per window
+   (Section 8.5) is the standard treatment but is not spelled out by the paper; it is
+   an explicit modelling choice.
+5. **S&N `c1`.** The published Tu–Zhou / Chen–Yuan coefficient is used, not the
+   task brief's printed form (Section 9.4).
+6. **Subspace MV uses the corrected Bai–Ng ICp1** (discarded eigenvalues, not
+   squared), the same deliberate correction as Part A §3.3.

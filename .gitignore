@@ -208,6 +208,13 @@ cython_debug/
 # Temporary file for partial code execution
 tempCodeRunnerFile.py
 
+# Large raw Fama-French downloads (regenerable from provenance URLs + checksums).
+# Processed decimal data and provenance.json ARE tracked for offline reproduction.
+data/empirical/raw/
+
+# Local scratch exploration file
+_explore.py
+
 # Ruff stuff:
 .ruff_cache/
 
