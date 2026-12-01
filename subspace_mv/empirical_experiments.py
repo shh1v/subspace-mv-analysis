@@ -115,23 +115,31 @@ def run_rolling(
 ) -> RollingResult:
     """Run the rolling-window evaluation for one universe and one window length T.
 
-    For every evaluation month in [EVAL_START, EVAL_END], estimate each strategy on
-    the trailing T months (available-asset subset) and apply to the eval month.
-    If d_fixed is given, the subspace strategy uses that fixed d (capped at the
-    rank limit min(N_avail, T-1)); otherwise d is chosen adaptively via Bai-Ng.
+    The 50-year block is Jan 1961 - Dec 2010 (600 months). The T-month estimation
+    window is drawn from WITHIN that block (Chen & Yuan 2016, Section 3.2 /
+    DeMiguel et al. 2009): the first investable month is the (T+1)-th month of the
+    block, so the evaluation period runs from block-month T through Dec 2010 and
+    SHRINKS as T grows (T=60 -> 540 eval months, T=120 -> 480, T=240 -> 360).
+    Estimation uses r[t-T], ..., r[t-1] within the block only (no look-ahead, no
+    pre-1961 history). If d_fixed is given the subspace strategy uses that fixed d
+    (capped at the rank limit min(N_avail, T-1)); else d is chosen by Bai-Ng.
     """
     all_months = np.asarray(excess.index)
-    data = excess.to_numpy(dtype=float)
+    data_all = excess.to_numpy(dtype=float)
     idx = {m: i for i, m in enumerate(all_months)}
-    eval_months = all_months[(all_months >= EVAL_START) & (all_months <= EVAL_END)]
+    # Restrict to the 50-year block; the estimation window lives inside it.
+    block_months = all_months[(all_months >= EVAL_START) & (all_months <= EVAL_END)]
+    block_start = idx[block_months[0]]
+    data = data_all[block_start : block_start + len(block_months)]  # (600, N) block
+    eval_months = block_months[T:]  # first investable month is block index T
 
     returns = {s: np.full(len(eval_months), np.nan) for s in STRATEGY_ORDER}
     d_hat_path = np.zeros(len(eval_months), dtype=int)
     n_used = np.zeros(len(eval_months), dtype=int)
 
-    for k, em in enumerate(eval_months):
-        t = idx[em]
-        window = data[t - T : t]  # strictly preceding T months (no look-ahead)
+    for k in range(len(eval_months)):
+        t = T + k  # block index of the evaluation month
+        window = data[t - T : t]  # strictly preceding T months within the block
         eval_row = data[t]
         mask = _available_mask(window, eval_row)
         N = int(mask.sum())

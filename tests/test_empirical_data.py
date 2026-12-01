@@ -105,9 +105,11 @@ def test_real_dataset_shapes_and_eval_window(empirical_dataset):
     # Index spans the historical lookback through the evaluation end.
     assert ds.excess_25.index.min() <= HIST_START
     assert ds.excess_25.index.max() == EVAL_END
-    # Exactly 600 evaluation months Jan 1961 - Dec 2010.
-    ev = ds.excess_25.loc[(ds.excess_25.index >= EVAL_START) & (ds.excess_25.index <= EVAL_END)]
-    assert ev.shape[0] == N_EVAL_MONTHS == 600
+    # The Jan 1961 - Dec 2010 block is exactly 600 months (N_EVAL_MONTHS). The
+    # rolling estimation window is drawn from WITHIN this block, so the number of
+    # investable months per run is 600 - T (see test_empirical_rolling.py).
+    block = ds.excess_25.loc[(ds.excess_25.index >= EVAL_START) & (ds.excess_25.index <= EVAL_END)]
+    assert block.shape[0] == N_EVAL_MONTHS == 600
 
 
 def test_real_dataset_no_post_2010_in_eval(empirical_dataset):

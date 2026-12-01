@@ -86,11 +86,13 @@ the paper. See `REPLICATION.md` Part B §9 for every formula.
 
 - **Data.** Kenneth French 25 (5×5) and 100 (10×10) size/book-to-market portfolios,
   **equal-weighted** monthly returns, plus the RF series. Converted to decimals;
-  excess = return − RF. Retained Jan 1941 – Dec 2010 (240-month lookback); evaluation
-  Jan 1961 – Dec 2010 = 600 months.
-- **Rolling window.** At each month, estimate from the preceding T months only (no
-  look-ahead), apply to the current month's excess returns. Historical
-  `SR = mean/std` (ddof=1), **not** annualized. Unrestricted long/short, no costs.
+  excess = return − RF. Clipped at Dec 2010.
+- **Rolling window.** The 50-year block is Jan 1961 – Dec 2010 (600 months). The
+  T-month estimation window is drawn from *within* the block, so the evaluation
+  period shrinks with T (T=60 → 540 months, T=120 → 480, T=240 → 360). At each month,
+  estimate from the preceding T months only (no look-ahead), apply to the current
+  month's excess returns. Historical `SR = mean/std` (ddof=1), **not** annualized.
+  Unrestricted long/short, no costs.
 - **Missing data.** The 25-set is complete; the 100-set has sparse early history, so
   each window uses the subset of assets with complete data (87–100 available).
 

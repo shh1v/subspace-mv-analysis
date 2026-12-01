@@ -424,10 +424,13 @@ this selection. The risk-free rate is the `RF` column of
 - **Excess returns.** `excess = portfolio_return − RF`, aligned on the common
   monthly `YYYYMM` index (`_align_and_build`).
 - **Missing values.** The sentinels `-99.99` and `-999` become `NaN`.
-- **Window.** Data are retained from January 1941 (the evaluation start January 1961
-  minus the longest 240-month estimation window) through December 2010, and the
-  evaluation sample is clipped at December 2010 so no later observation can enter it.
-- **Evaluation period.** January 1961 – December 2010 = exactly 600 months.
+- **Window.** The processed data are retained from January 1941 through December
+  2010, and clipped at December 2010 so no later observation can enter the study.
+  (The pre-1961 history is kept on disk but is **not** used by the rolling engine;
+  see Section 10 for why.)
+- **The 50-year block.** The block Chen & Yuan evaluate is January 1961 – December
+  2010 = exactly 600 months. The rolling estimation window is drawn from **within**
+  this block, so the number of investable months per run is `600 − T` (Section 10).
 
 ### 8.3 Provenance and persistence
 
@@ -452,13 +455,12 @@ documented in Section 14 rather than removed by tuning.
 
 The 25-portfolio set has **no** missing observations over the retained period
 (`test_real_25_portfolios_complete`). The 100-portfolio set does: some size/book
-cells lack early history, so a 240-month window in the early 1960s can be missing up
-to ~13 of the 100 assets. At each rolling window the engine uses the subset of
-assets with complete data over **both** the estimation window and the evaluation
-month (`_available_mask`); `N` is the count of available assets in that window
-(87–100 across the evaluation for the 100-set). This is the standard treatment, it
-never divides by a missing value, and it keeps `T = 60 < N` for the 100-set, which
-drives the paper's NA entries (Section 10).
+cells lack early history, so an early-1960s window can be missing a handful of the
+100 assets. At each rolling window the engine uses the subset of assets with
+complete data over **both** the estimation window and the evaluation month
+(`_available_mask`); `N` is the count of available assets in that window. This is
+the standard treatment, it never divides by a missing value, and it keeps
+`T = 60 < N` for the 100-set, which drives the paper's NA entries (Section 10).
 
 ## 9. The seven portfolio rules
 
@@ -466,68 +468,101 @@ All rules are in `empirical_portfolios.py`. `gamma` is the risk aversion (defaul
 `GAMMA_EMP = 3`). Sharpe ratios are γ-invariant; the combination coefficients and
 the realized returns are not, so γ is explicit.
 
+The four covariance-inverse rules (PJ, KZ, S&N, KZ&N) are implemented **exactly as
+printed in Chen & Yuan's Appendix D**, which is the authoritative statement of what
+the paper ran. The task brief paraphrased these from Kan–Zhou (2007) and Tu–Zhou
+(2011) and, in doing so, mixed in those papers' *original-paper* covariance
+normalizations; where the brief and Appendix D disagree, Appendix D is followed
+(see Section 9.4).
+
 ### 9.1 Covariance conventions (centralized)
 
-Three covariances, all built from one window, with their relationships pinned by
+Two covariances, built from one window, with their relationship pinned by
 `test_cov_conventions_relationships`:
 
 | Symbol | Definition | Divisor | Used by |
 | --- | --- | --- | --- |
-| `S_{T-1}` | `cov_ddof1` | T − 1 | Chen & Yuan standard; Sample MV, Subspace MV |
-| `S_T` | `cov_ml = (T-1)/T · S_{T-1}` | T | KZ, Tu–Zhou quadratic forms |
-| `S_tilde` | `cov_tilde = (T-1)/(T-N-2) · S_{T-1} = T/(T-N-2) · S_T` | — | PJ, unbiased sample MV in S&N |
+| `Σ̂` (`S_{T-1}`) | `cov_ddof1` | T − 1 | Sample MV, Subspace MV, and **all four** covariance-inverse rules (Appendix D) |
+| `Σ̃` (`S_tilde`) | `cov_tilde = (T-1)/(T-N-2) · Σ̂` | — | the unbiased-inverse scaling: `Σ̃⁻¹` is an unbiased estimator of `Σ⁻¹`; used in PJ's covariance inflation, S&N's unbiased MV leg, and KZ&N's quadratic terms |
 
-`S_tilde` requires `T > N + 2`; `cov_tilde` raises otherwise
-(`test_cov_tilde_requires_T_gt_N_plus_2`).
+`Σ̃` requires `T > N + 2`; `cov_tilde` raises otherwise
+(`test_cov_tilde_requires_T_gt_N_plus_2`). The maximum-likelihood (divisor-`T`)
+covariance `cov_ml` exists in code for the Section 3.1 tests but is **not** used by
+any Section 3.2 rule — Appendix D works entirely in the `Σ̂` (ddof=1) convention.
 
 ### 9.2 Incomplete beta and the adjusted squared Sharpe
 
-KZ, S&N and KZ&N use the Kan–Zhou (2007) Eq. (51) adjusted squared-Sharpe estimator
-`squared_sharpe_adjusted`, which contains the **unregularized** incomplete beta
-`B_x(a,b)`. SciPy's `betainc(a,b,x)` is the **regularized** `I_x(a,b)`, so
-`unregularized_incomplete_beta` multiplies by `beta(a,b)`
-(`test_unregularized_incomplete_beta_matches_scipy`). The adjusted estimator shrinks
-the raw plug-in squared Sharpe toward zero
+KZ, S&N and KZ&N use the adjusted squared-Sharpe estimator `theta_squared_adjusted`
+exactly as printed in Appendix D (their reparametrization of Kan–Zhou 2007 Eq. 51):
+
+```
+θ̃² = ((T−N−2)θ̂² − N)/T  +  2 θ̂^N (1+θ̂²)^{−(T−2)/2} / ( T · B_x(N/2,(T−N−2)/2) ),
+x = θ̂²/(1+θ̂²),   θ̂² = Ê' Σ̂⁻¹ Ê   (ddof=1 covariance).
+```
+
+`B_x` is the **unregularized** incomplete beta. SciPy's `betainc(a,b,x)` is the
+**regularized** `I_x(a,b)`, so `unregularized_incomplete_beta` multiplies by
+`beta(a,b)` (`test_unregularized_incomplete_beta_matches_scipy`). The adjusted
+estimator shrinks the raw plug-in squared Sharpe toward zero
 (`test_adjusted_squared_sharpe_shrinks_toward_zero`).
 
 ### 9.3 The rules
 
-- **A. Sample MV** — `w = (1/γ) S_{T-1}^+ μ̂`, Moore–Penrose pseudoinverse so it is
-  defined even when `N ≥ T` (`sample_mv`; `test_sample_mv_handles_singular_covariance`).
+`Ê` is the sample mean, `Ê_g = (1'Σ̂⁻¹Ê)/(1'Σ̂⁻¹1)` the grand (minimum-variance)
+mean, and `w_e = 1/N`.
+
+- **A. Sample MV** — `w = (1/γ) Σ̂⁺ Ê`, Moore–Penrose pseudoinverse so it is defined
+  even when `N ≥ T` (`sample_mv`; `test_sample_mv_handles_singular_covariance`).
 - **B. Naive** — `w = 1/N` (`naive_weights`).
-- **C. Subspace MV** — the leading-`d` eigenportfolios of `S_{T-1}` reused from the
+- **C. Subspace MV** — the leading-`d` eigenportfolios of `Σ̂` reused from the
   Section 3.1 `portfolios.subspace_mv`; `d` is either fixed (Figure 6) or chosen per
   month by the corrected Bai–Ng ICp1 (`estimate_num_factors`, `k_max = 8`).
-- **D. PJ (Jorion 1986)** — Bayes–Stein three-component rule on `S_tilde`: shrink
-  the mean toward the minimum-variance grand mean `μ_g` by `v`, inflate the
-  covariance to `Σ_BS`, then `w = (1/γ) Σ_BS^{-1} μ_BS` (`jorion_pj`).
-- **E. KZ (Kan–Zhou 2007)** — the adjusted three-fund rule
-  `w = (c3/γ)[η S_T^{-1} μ̂ + (1−η) μ_g S_T^{-1} 1]`, combining the sample tangency
-  and global-minimum-variance portfolios with the risk-free asset. The weight lies
-  in `span{S_T^{-1}μ̂, S_T^{-1}1}` (`test_kan_zhou_three_fund_combines_tangency_and_gmv`).
-- **F. S&N (Tu–Zhou 2011)** — `w = (1−δ) w_N + δ w_bar` combining the unbiased
-  sample MV `w_bar = (1/γ) S_tilde^{-1} μ̂` with 1/N, with `δ = π1/(π1+π2)`.
-- **G. KZ&N (Tu–Zhou 2011)** — `w = (1−δ_k) w_N + δ_k w_KZ` combining KZ with 1/N,
-  with `δ_k = (π1−π13)/(π1−2π13+π3)` from Tu–Zhou Eqs. (13)–(14), using the same
-  adjusted squared Sharpe, `η`, `μ_g`, and `S_T` convention as KZ.
+- **D. PJ (Jorion 1986)** — Bayes–Stein rule (`jorion_pj`): shrink the mean to
+  `Ê_BS = (1−v)Ê + v Ê_g 1` with `v = (N+2)/((N+2)+T q)`, `q = (Ê−Ê_g1)'Σ̃⁻¹(Ê−Ê_g1)`,
+  inflate the covariance to `Σ_BS = (1+1/(T+λ))Σ̃ + λ/(T(T+1+λ))·11'/(1'Σ̃⁻¹1)` with
+  `λ = (N+2)/q`, then `w = (1/γ) Σ_BS⁻¹ Ê_BS`. `Ê_g` is scale-invariant in the
+  covariance normalization, so `Σ̂` vs `Σ̃` does not matter for it.
+- **E. KZ (Kan–Zhou 2007)** — `w = (1/γ)·(T−N−2)/(T−1)·[η Σ̂⁻¹Ê + (1−η)Ê_g Σ̂⁻¹1]`,
+  with `η = ψ²/(ψ²+N/T)` on the **raw** `ψ² = (Ê−Ê_g1)'Σ̂⁻¹(Ê−Ê_g1)` (no bias
+  adjustment in η). Combines the sample tangency and global-minimum-variance
+  portfolios with the risk-free asset; the weight lies in `span{Σ̂⁻¹Ê, Σ̂⁻¹1}`
+  (`test_kan_zhou_three_fund_combines_tangency_and_gmv`).
+- **F. S&N (Tu–Zhou 2011)** — `w = (1−δ) w_e + δ w_bar` with the unbiased sample MV
+  `w_bar = (T−N−2)/(T−1)·(1/γ)Σ̂⁻¹Ê = (1/γ)Σ̃⁻¹Ê`, `δ = π₁/(π₁+π₂)`,
+  `π₁ = w_e'Σ̂ w_e − (2/γ)w_e'Ê + θ̃²/γ²`, `π₂ = (c₁−1)θ̃²/γ² + c₁N/(γ²T)`,
+  `c₁ = (T−2)(T−N−2)/((T−N−1)(T−N−4))`. All quadratic forms use `Σ̂`.
+- **G. KZ&N (Tu–Zhou 2011)** — `w = (1−δ_k) w_e + δ_k w_KZ`,
+  `δ_k = (π₁−π₁₃)/(π₁−2π₁₃+π₃)` from Appendix D's π₁₃ and π₃, using the same `η`
+  (raw `ψ²`), `Ê_g`, `θ̃²`, and `Σ̂`/`Σ̃` conventions as the KZ and S&N rules.
 
-### 9.4 Deviation from the task brief's printed `c1`
+### 9.4 Deviations from the task brief, verified against Appendix D
 
-The task brief gives the S&N coefficient as `c1 = 2(T-N-2)/((T-N-1)(T-N-4))`. This
-drops the `(T-2)` factor and is an apparent transcription slip: Tu–Zhou (2011)
-Eq. (10) and Chen–Yuan Appendix D both define
-`c1 = (T-2)(T-N-2)/((T-N-1)(T-N-4))`. The published form is used
-(`empirical_portfolios.tu_zhou_sn`). With the brief's version `π2` turns negative
-and `δ` explodes to order 10³; with the published `c1`, S&N tracks Sample MV as the
-paper reports.
+Three places where the task brief's paraphrase differs from Chen & Yuan's printed
+Appendix D; the published Appendix-D form is implemented in each case.
+
+1. **Covariance convention for KZ/S&N/KZ&N.** The brief specifies the ML (divisor-`T`)
+   covariance `S_T` for the KZ quadratic forms and `η`. Appendix D uses the ddof=1
+   `Σ̂` throughout. Using `Σ̂` moves KZ at N=100, T=120 from ≈0.12 to ≈0.09, matching
+   the paper's 0.10.
+2. **KZ's `η` and scaling.** The brief uses the *adjusted* squared Sharpe in `η` and
+   the Kan–Zhou (2007) `c₃ = (T−N−1)(T−N−4)/(T(T−2))` prefactor. Appendix D uses the
+   **raw** `ψ²` in `η` and the simpler `(T−N−2)/(T−1)` prefactor. (Appendix D prints
+   the prefactor as `(1/γ)(T−N−2)/(γ(T−1))`; the second `γ` is a typo — a portfolio
+   weight scales as `1/γ`, and Kan–Zhou Eq. 68 carries a single `1/γ` — so we use
+   `(T−N−2)/(γ(T−1))`, which `test_gamma_scales_weights_inversely` pins.)
+3. **S&N's `c₁`.** The brief gives `c₁ = 2(T−N−2)/((T−N−1)(T−N−4))`, dropping the
+   `(T−2)` factor. Appendix D (and Tu–Zhou Eq. 10) use
+   `c₁ = (T−2)(T−N−2)/((T−N−1)(T−N−4))`. With the brief's version `π₂` turns negative
+   and `δ` explodes to order 10³; the published `c₁` makes S&N track Sample MV as the
+   paper reports.
 
 ### 9.5 Numerical safeguards (documented, not silent)
 
 - Combination coefficients `δ`, `δ_k` are **not** clipped to `[0,1]`; the raw
-  estimated values are used, per the brief.
-- The adjusted squared Sharpe is floored at 0 before forming `η` (a squared Sharpe
-  cannot be negative); this is a guard against sampling noise in the bias
-  correction, not a change to the cited formula.
+  estimated values are used.
+- The adjusted squared Sharpe `θ̃²` is floored at 0 before use (a squared Sharpe
+  cannot be negative); a guard against sampling noise in the bias correction, not a
+  change to the cited formula.
 - Sample MV uses a pseudoinverse; the four covariance-inverse rules use a genuine
   inverse and are only invoked when `T > N + 2`.
 
@@ -536,9 +571,20 @@ paper reports.
 `empirical_experiments.run_rolling` implements the Section 3.2 / DeMiguel et al.
 (2009) rolling scheme for one universe and one window length:
 
-- For each evaluation month `t` in [1961-01, 2010-12], weights are estimated from
-  the strictly preceding window `r[t−T], …, r[t−1]` only, then applied to month
-  `t`'s excess returns: `r_p,t = w' r_t`. No look-ahead
+- **The estimation window is drawn from within the 1961–2010 block.** The 50-year
+  block is January 1961 – December 2010 (600 months). For window length `T`, the
+  first investable month is the `(T+1)`-th month of the block, so the evaluation
+  period runs from block-month `T` through December 2010 and **shrinks as `T`
+  grows**: `T = 60 → 540` evaluation months (first investable month 1966-01),
+  `T = 120 → 480` (1971-01), `T = 240 → 360` (1981-01). No pre-1961 history is used.
+- This within-block windowing is the detail that makes the replication work. The
+  naive 1/N rule uses no data, so its Sharpe can only change with `T` if the
+  evaluation *sample* changes with `T`; the paper's naive moves 0.13 → 0.14 → 0.15
+  across `T`, which a fixed 600-month evaluation cannot produce but the shrinking
+  within-block window does (reproduced to ±0.003; Section 14).
+- For each evaluation month `t`, weights are estimated from the strictly preceding
+  window `r[t−T], …, r[t−1]` within the block only, then applied to month `t`'s
+  excess returns: `r_p,t = w' r_t`. No look-ahead
   (`test_look_ahead_free_weights_independent_of_future`,
   `test_first_eval_month_uses_exactly_preceding_T`).
 - Weights are applied to the raw (non-normalized) excess returns — no Eq.(1)
@@ -572,8 +618,8 @@ N=100, T=60 are produced automatically by the applicability rule (Section 10).
 
 ## 13. Diagnostics and sensitivity
 
-- `diag_dhat_over_time.png` — the selected `d̂` across the 600 rolling windows,
-  per universe, with the 5–7 band shaded.
+- `diag_dhat_over_time.png` — the selected `d̂` across the rolling evaluation
+  windows, per universe, with the 5–7 band shaded.
 - `diag_dhat_frequency.png` — the distribution of selected `d̂` over the evaluation
   period, highlighting `d = 5` and the 5–7 range; also in `dhat_selection.json`.
 - `diag_sharpe_heatmap.png` — the seven strategies' Sharpe ratios across N and T.
@@ -591,46 +637,97 @@ N=100, T=60 are produced automatically by the applicability rule (Section 10).
 ## 14. Reproduced vs published Table 1, and known discrepancies
 
 Reproduced historical Sharpe at γ = 3 (from `table1.txt`), published values in
-parentheses:
+parentheses. The highest reproduced Sharpe in each row is **bold**.
 
 | Universe | T | Sample MV | Naive | S&N | KZ | KZ&N | PJ | Subspace MV |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 25 | 60 | 0.25 (0.21) | 0.14 (0.13) | 0.26 (0.21) | 0.27 (0.21) | 0.27 (0.21) | 0.27 (0.22) | **0.14 (0.25)** |
-| 25 | 120 | 0.32 (0.32) | 0.14 (0.14) | 0.33 (0.33) | 0.32 (0.33) | 0.32 (0.33) | 0.33 (0.33) | **0.21 (0.30)** |
-| 25 | 240 | 0.28 (0.36) | 0.14 (0.15) | 0.27 (0.36) | 0.26 (0.36) | 0.26 (0.36) | 0.27 (0.35) | **0.26 (0.35)** |
-| 100 | 60 | 0.17 (0.13) | 0.14 (0.13) | NA (NA) | NA (NA) | NA (NA) | NA (NA) | 0.14 (0.16) |
-| 100 | 120 | 0.08 (0.10) | 0.14 (0.14) | 0.13 (0.14) | 0.09 (0.10) | 0.12 (0.12) | 0.09 (0.08) | **0.19 (0.23)** |
-| 100 | 240 | 0.16 (0.22) | 0.14 (0.15) | 0.18 (0.24) | 0.17 (0.25) | 0.18 (0.26) | 0.17 (0.25) | **0.19 (0.25)** |
+| 25 | 60 | 0.25 (0.21) | 0.13 (0.13) | 0.26 (0.21) | 0.26 (0.21) | **0.27** (0.21) | **0.27** (0.22) | 0.14 (0.25) |
+| 25 | 120 | 0.33 (0.32) | 0.14 (0.14) | 0.34 (0.33) | 0.34 (0.33) | **0.35** (0.33) | **0.35** (0.33) | 0.20 (0.30) |
+| 25 | 240 | 0.33 (0.36) | 0.15 (0.15) | 0.30 (0.36) | **0.33** (0.36) | 0.31 (0.36) | **0.33** (0.35) | 0.32 (0.35) |
+| 100 | 60 | **0.17** (0.13) | 0.13 (0.13) | NA (NA) | NA (NA) | NA (NA) | NA (NA) | 0.13 (0.16) |
+| 100 | 120 | 0.09 (0.10) | 0.14 (0.14) | 0.14 (0.14) | 0.09 (0.10) | 0.09 (0.12) | 0.11 (0.08) | **0.19** (0.23) |
+| 100 | 240 | 0.20 (0.22) | 0.15 (0.15) | 0.20 (0.24) | 0.22 (0.25) | 0.21 (0.26) | 0.22 (0.25) | **0.23** (0.25) |
 
-What reproduces and what does not:
+### 14.1 Out-of-sample performance: where subspace MV wins and loses
 
-1. **Naive 1/N matches to ±0.01** everywhere — it depends only on the returns, so it
-   is the tightest check that the data pipeline (equal-weighted, decimal, excess) is
-   correct.
-2. **NA entries reproduce exactly** for N=100, T=60: `T = 60 < N + 2`, so the four
-   covariance-inverse rules are not applicable.
-3. **Sample MV, S&N, KZ, KZ&N, PJ** reproduce the published values closely at
-   T = 120 (within ≈0.01–0.02 for the 25-set, ≈0.00–0.02 for the 100-set). At
-   T = 240 they come in ≈0.06–0.10 below the paper; the direction is uniform across
-   rules and universes, consistent with a data-vintage level shift rather than a
-   per-rule formula error.
-4. **Subspace MV is the largest and most systematic discrepancy** — roughly 0.09–0.11
-   below the published value for the 25-set and 0.02–0.06 below for the 100-set. The
-   evidence that the construction is nonetheless correct is in Figure 6: the
-   fixed-`d` curves have the paper's shape and peak location (e.g. the 25-set,
-   T = 120 curve peaks near 0.36 at `d ≈ 11`, as in the paper), but sit uniformly
-   ~0.07–0.09 lower at a given `d`, and the adaptive benchmark that Table 1 reports
-   inherits that level gap. We attribute this to the data vintage (Section 8.4) —
-   the equal-weighted small-cap/high-BM portfolios most relevant to the leading
-   eigenportfolios are exactly those most revised across vintages — and document it
-   here rather than tuning it away.
-5. **`d̂` selection** (`dhat_selection.json`). For the 25-portfolio universe the
-   selected dimension is concentrated in the 5–7 range (61%, 65%, and 91% of months
-   at T = 60/120/240), matching the paper's "typically between five and seven." The
-   paper's stronger claim that `d̂ = 5` occurs nearly 50% of the time holds only at
-   N=100, T=240 (37%) and is weaker elsewhere (≈9–22%): on this vintage the ICp1
-   argmin spreads over 4–8 and the modal value is 6 rather than 5. This is the same
-   vintage sensitivity as the Sharpe-level gap and is reported, not forced.
+The paper's thesis is that the subspace rule adds the most value when the market is
+large relative to the estimation window (`N/T` large), because that is where plug-in
+estimation error is worst. The reproduced results confirm this pattern directionally.
+
+- **Subspace MV wins decisively on the 100-portfolio universe.** At N=100, T=120 it
+  is the single best rule (0.19) — more than double Sample MV (0.09), well above KZ
+  (0.09), PJ (0.11) and naive (0.14). At N=100, T=240 it is again the top rule
+  (0.23), edging PJ/KZ (0.22) and clearly beating Sample MV (0.20) and naive (0.15).
+  This is exactly the `N/T`-large regime the paper highlights: when 100 assets must
+  be estimated from 120–240 months, restricting to a handful of eigenportfolios
+  controls the estimation error that sinks the full-covariance rules.
+- **Subspace MV is competitive but not best on the 25-portfolio universe at long
+  windows.** At 25, T=240 it reaches 0.32, essentially tied with KZ and PJ (0.33) —
+  here `N/T` is small (25 assets, 240 months), estimation error is mild, and the
+  full mean–variance rules have little to lose, so the subspace restriction buys
+  little. This is the expected flip side of the paper's claim.
+- **Subspace MV underperforms the optimizing rules at short windows on the 25-set.**
+  At 25, T=60 (0.14) and T=120 (0.20) it trails Sample MV / S&N / KZ / PJ (0.25–0.35)
+  and barely beats naive. Two forces combine here (both visible in Figure 6): the
+  full-covariance rules do well because 25 assets are still estimable from 60–120
+  months, *and* the adaptive Bai–Ng `d̂` lands below the dimension that would have
+  maximized the full-period Sharpe in hindsight (Section 14.3). This is the one place
+  the reproduction diverges most from the paper, which reports subspace at 0.25/0.30
+  there.
+- **Where the other rules win.** The optimizing rules (KZ, KZ&N, PJ, S&N) are the top
+  performers precisely where `N/T` is small — the 25-portfolio universe — and KZ&N/PJ
+  are the best rules at 25, T=60/120 in the reproduction. Sample MV is the top rule at
+  N=100, T=60, but only because every covariance-inverse competitor is inapplicable
+  there (`T < N+2`), so it is best by default among a short list.
+
+### 14.2 What reproduces, and whether it was as expected
+
+1. **Naive 1/N matches to ±0.003** everywhere (0.130/0.139/0.147 vs 0.13/0.14/0.15 on
+   the 25-set). Because naive uses no data, this is the tightest possible check that
+   the data pipeline *and* the within-block evaluation window (Section 10) are both
+   correct. **As expected.**
+2. **The NA pattern reproduces exactly** for N=100, T=60 (`T = 60 < N + 2`). **As
+   expected.**
+3. **Sample MV, S&N, KZ, KZ&N, PJ** match closely at the paper's emphasized T = 120
+   window — within ≈0.01–0.02 for the 25-set and ≈0.00–0.03 for the 100-set after the
+   Appendix-D formula corrections (Section 9.4). At T = 240 they come in ≈0.03–0.06
+   below the paper, in the same direction for every rule and both universes —
+   consistent with a data-vintage level shift (Section 8.4), not a per-rule error.
+   **As expected, given the vintage.**
+4. **The qualitative ordering and the `N/T` story reproduce**: subspace is the top
+   rule exactly where `N/T` is large (N=100, T≥120), and the optimizing rules lead
+   where `N/T` is small (N=25). This is the paper's central empirical claim and it
+   holds. **As expected.**
+
+### 14.3 The one genuine discrepancy: subspace MV on the 25-set at short T
+
+Reproduced subspace is ≈0.11 below the paper at 25, T=60/120 (0.14/0.20 vs
+0.25/0.30), while it matches within ≈0.02–0.03 for the 100-set and the 25, T=240 cell.
+The construction is nonetheless faithful, for two reasons visible in the results:
+
+- **The fixed-`d` Figure 6 curves have the paper's shape and peak location.** The 25,
+  T=120 curve peaks at 0.378 near `d ≈ 11` (paper ≈0.36 near the same `d`); 25, T=240
+  peaks at 0.38 near `d ≈ 15`. The curves simply sit a little lower at each `d` — a
+  level shift, the same vintage effect that moves the other rules at T=240.
+- **The adaptive line sits on the rising part of the curve, below the peak.** The
+  per-month Bai–Ng `d̂` (modal 6 for the 25-set) is smaller than the hindsight-optimal
+  `d ≈ 11–15`, so the adaptive Sharpe (0.145/0.197/0.318) trails the fixed-`d` peak
+  (0.262/0.378/0.380). This online-selection cost is largest at short windows, where
+  the eigenvalue spectrum is noisiest and `d̂` is most variable — exactly the cells
+  where the gap to the paper is largest. It is not a formula bug; it is the realized
+  cost of choosing `d` online rather than with look-ahead, amplified by the vintage.
+
+### 14.4 `d̂` selection (`dhat_selection.json`)
+
+For the 25-portfolio universe the selected dimension concentrates in the 5–7 range
+(62%, 65%, and 93% of months at T = 60/120/240), matching the paper's "typically
+between five and seven." The paper's stronger claim that `d̂ = 5` occurs nearly half
+the time is **not** reproduced: here `d̂ = 5` occurs 21–24% of the time on the 25-set
+(modal value 6) and the 100-set spreads over 3–8 with a mode of 4. The corrected
+(non-squared) ICp1 is the only version that lands in the 5–7 band at all — the paper's
+printed squared-eigenvalue Eq. (10) always selects the `k_max = 8` boundary and never
+reaches 5–7, confirming the squared form is a typo (Part A §3.3). The residual
+`d̂`-distribution difference is the same vintage sensitivity as the Sharpe-level gap.
 
 ## 15. Section 3.2 unresolved assumptions and ambiguities
 
@@ -646,7 +743,50 @@ What reproduces and what does not:
 4. **Missing-data policy (100-set).** The available-asset subset per window
    (Section 8.5) is the standard treatment but is not spelled out by the paper; it is
    an explicit modelling choice.
-5. **S&N `c1`.** The published Tu–Zhou / Chen–Yuan coefficient is used, not the
-   task brief's printed form (Section 9.4).
+5. **Appendix-D vs task-brief formulas.** KZ/S&N/KZ&N follow Chen & Yuan's Appendix D
+   (ddof=1 covariance, raw `ψ²` in `η`, published `c₁`), not the task brief's
+   paraphrase; and KZ's prefactor drops Appendix D's apparent extra `γ` (Section 9.4).
 6. **Subspace MV uses the corrected Bai–Ng ICp1** (discarded eigenvalues, not
    squared), the same deliberate correction as Part A §3.3.
+7. **Evaluation window.** The estimation window is drawn from within the 1961–2010
+   block (Section 10), so the evaluation sample shrinks with `T`. This reading is
+   inferred from the paper's naive-Sharpe pattern and the DeMiguel et al. (2009)
+   convention it cites; the paper states the block but not the shrinking explicitly.
+
+## 16. Limitations of this replication approach
+
+- **Data vintage is the dominant, irreducible limitation.** The live French library
+  serves the 202609 CRSP vintage; the paper used a ~2010 vintage. Equal-weighted
+  small-cap / high-book-to-market portfolios are revised retroactively, and these are
+  precisely the cells the leading eigenportfolios load on. This produces a uniform
+  downward level shift at long windows and the larger subspace gap on the 25-set, and
+  it cannot be removed without the original-vintage data, which is not archived.
+- **Single historical path, no sampling distribution.** Table 1 is one realized
+  rolling path per cell, not a Monte Carlo average, so there are no standard errors on
+  the reproduced Sharpe ratios. Differences of ≈0.03–0.05 from the paper are within
+  the range a single-path estimate can move under a vintage change and cannot be
+  called significant or insignificant without a block-bootstrap, which is out of
+  scope here.
+- **Online dimension selection has a realized cost.** The adaptive subspace Sharpe
+  (what Table 1 reports) is systematically below the fixed-`d` Figure 6 peak because
+  `d̂` is chosen each month without look-ahead. The gap is largest at short windows
+  and is the main driver of the 25-set shortfall (Section 14.3); a different factor-
+  number estimator could shift it, so the subspace result is sensitive to the `d̂`
+  rule in a way the other six rules are not.
+- **Shrinking evaluation window confounds the `T` comparison.** Because longer `T`
+  evaluates a shorter, later-starting sample (1981–2010 for `T=240` vs 1966–2010 for
+  `T=60`), the `T` columns are not evaluated over a common period. This is faithful to
+  the paper's design, but it means a higher Sharpe at larger `T` conflates "more
+  estimation data" with "an easier, later sub-period," and the two cannot be
+  separated within this setup.
+- **Risk aversion γ is unidentified.** The paper does not state γ. Sharpe ratios are
+  γ-invariant for the three non-combination rules, but the combination rules (S&N,
+  KZ&N) depend on γ through their estimated mixing coefficient
+  (`gamma_sensitivity.csv`: e.g. S&N at N=100, T=120 moves 0.104 → 0.156 from γ=1 to
+  γ=5). The reported S&N/KZ&N numbers are therefore conditional on the γ=3 baseline.
+- **Normality and i.i.d. assumptions underlie the bias corrections.** The KZ/Tu–Zhou
+  adjusted-Sharpe and combination coefficients are derived under i.i.d. multivariate
+  normal returns. Monthly equity-portfolio returns are fat-tailed and mildly
+  autocorrelated, so the "optimal" mixing coefficients are only approximately optimal
+  out of sample — a limitation inherited from the methods being replicated, not from
+  the replication itself.
