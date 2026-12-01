@@ -47,7 +47,7 @@ __all__ = [
     "kan_zhou",
     "tu_zhou_sn",
     "tu_zhou_kzn",
-    "squared_sharpe_adjusted",
+    "theta_squared_adjusted",
     "unregularized_incomplete_beta",
 ]
 
@@ -104,27 +104,27 @@ def unregularized_incomplete_beta(a: float, b: float, x: float) -> float:
     return float(betainc(a, b, x) * beta_fn(a, b))
 
 
-def squared_sharpe_adjusted(psi_hat_sq: float, N: int, T: int) -> float:
-    """Kan-Zhou (2007) Eq. 51 adjusted squared Sharpe estimator theta_a^2.
+def theta_squared_adjusted(theta_hat_sq: float, N: int, T: int) -> float:
+    """Chen-Yuan (2016) Appendix D adjusted squared Sharpe estimator theta_tilde^2.
 
-    theta_a^2 = ((T-N-1) psi^2 - (N-1))/T
-              + 2 psi^{(N-1)} (1+psi^2)^{-(T-2)/2} / (T * B_x((N-1)/2,(T-N+1)/2)),
-    with x = psi^2/(1+psi^2).
+    theta_tilde^2 = ((T-N-2) theta^2 - N)/T
+                  + 2 theta^N (1+theta^2)^{-(T-2)/2}
+                    / ( T * B_x(N/2, (T-N-2)/2) ),
+    with x = theta^2/(1+theta^2) and theta^2 = Ehat' Sigma_hat^{-1} Ehat using the
+    ddof=1 sample covariance (Appendix D convention).
 
-    Here psi_hat_sq is the plug-in squared Sharpe (mu_hat' S^{-1} mu_hat with the
-    convention chosen by the caller). Used with both psi (centered/ex-ante slope)
-    and theta (tangency squared Sharpe) depending on the formula; the functional
-    form is identical, so this single routine serves both via its argument.
+    B_x is the UNREGULARIZED incomplete beta. This is the exact estimator printed
+    in Chen & Yuan's Appendix D (S&N rule); it is their reparametrization of the
+    Kan-Zhou (2007) Eq. (51) bias correction.
     """
-    psi2 = psi_hat_sq
-    x = psi2 / (1.0 + psi2)
-    a = (N - 1) / 2.0
-    b = (T - N + 1) / 2.0
+    th2 = theta_hat_sq
+    x = th2 / (1.0 + th2)
+    a = N / 2.0
+    b = (T - N - 2) / 2.0
     B_x = unregularized_incomplete_beta(a, b, x)
-    term1 = ((T - N - 1) * psi2 - (N - 1)) / T
-    # psi^{N-1} = (psi2)^{(N-1)/2}
-    psi_pow = psi2 ** ((N - 1) / 2.0)
-    term2 = 2.0 * psi_pow * (1.0 + psi2) ** (-(T - 2) / 2.0) / (T * B_x)
+    term1 = ((T - N - 2) * th2 - N) / T
+    theta_pow = th2 ** (N / 2.0)  # theta^N = (theta^2)^{N/2}
+    term2 = 2.0 * theta_pow * (1.0 + th2) ** (-(T - 2) / 2.0) / (T * B_x)
     return term1 + term2
 
 
@@ -169,31 +169,46 @@ def jorion_pj(
 # E. KZ -- Kan and Zhou (2007) three-fund
 # --------------------------------------------------------------------------- #
 def _kz_pieces(mu_hat, cov_s1, T, N):
-    """Shared KZ quantities: S_T^{-1}, mu_g, psi_hat^2, eta, c3 (on the S_T convention)."""
-    S_T = (T - 1) / T * cov_s1  # ML covariance
-    S_T_inv = np.linalg.inv(S_T)
+    """Shared KZ quantities per Chen & Yuan (2016) Appendix D.
+
+    Uses the ddof=1 sample covariance Sigma_hat (= cov_s1) throughout, the RAW
+    (unadjusted) psi^2 in eta, and the Appendix-D scaling kappa = (T-N-2)/(T-1).
+
+        Ehat_g = (1' Sigma_hat^{-1} Ehat) / (1' Sigma_hat^{-1} 1)
+        psi^2  = (Ehat - Ehat_g 1)' Sigma_hat^{-1} (Ehat - Ehat_g 1)
+        eta    = psi^2 / (psi^2 + N/T)
+        kappa  = (T - N - 2) / (T - 1)
+    Returns (Sigma_hat_inv, Ehat_g, eta, kappa, psi^2).
+    """
+    sigma_hat = np.atleast_2d(cov_s1)  # ddof=1 sample covariance (Appendix D)
+    sigma_inv = np.linalg.inv(sigma_hat)
     ones = np.ones(N)
-    mu_g = (ones @ S_T_inv @ mu_hat) / (ones @ S_T_inv @ ones)
+    mu_g = (ones @ sigma_inv @ mu_hat) / (ones @ sigma_inv @ ones)
     diff = mu_hat - mu_g * ones
-    psi_hat_sq = diff @ S_T_inv @ diff  # centered squared Sharpe on S_T
-    psi_a_sq = squared_sharpe_adjusted(psi_hat_sq, N, T)
-    psi_a_sq = max(psi_a_sq, 0.0)  # numerical guard: squared Sharpe is nonnegative
-    eta = psi_a_sq / (psi_a_sq + N / T)
-    c3 = (T - N - 1) * (T - N - 4) / (T * (T - 2))
-    return S_T_inv, mu_g, eta, c3, psi_hat_sq
+    psi_hat_sq = diff @ sigma_inv @ diff  # centered squared Sharpe on Sigma_hat
+    eta = psi_hat_sq / (psi_hat_sq + N / T)  # RAW psi^2 (no bias adjustment here)
+    kappa = (T - N - 2) / (T - 1)
+    return sigma_inv, mu_g, eta, kappa, psi_hat_sq
 
 
 def kan_zhou(
     mu_hat: np.ndarray, cov_s1: np.ndarray, T: int, N: int, gamma: float = GAMMA_EMP
 ) -> np.ndarray:
-    """Kan and Zhou (2007) adjusted three-fund rule (task block E).
+    """Kan and Zhou (2007) three-fund rule, Chen & Yuan (2016) Appendix D form.
 
-    w_KZ = (c3/gamma) [ eta S_T^{-1} mu_hat + (1-eta) mu_g S_T^{-1} 1 ].
+    w_KZ = (1/gamma) * (T-N-2)/(T-1)
+             * [ eta Sigma_hat^{-1} Ehat + (1-eta) Ehat_g Sigma_hat^{-1} 1 ],
+    with Sigma_hat the ddof=1 sample covariance and eta on the raw psi^2.
+
+    Note: Chen & Yuan Appendix D prints the prefactor as (1/gamma)(T-N-2)/(gamma(T-1)),
+    whose second gamma is an apparent typo -- a portfolio weight scales as 1/gamma,
+    and Kan-Zhou (2007) Eq. (68) carries a single 1/gamma. We use kappa/gamma with
+    kappa = (T-N-2)/(T-1), so weights scale as 1/gamma (Sharpe is gamma-invariant).
     """
-    S_T_inv, mu_g, eta, c3, _ = _kz_pieces(mu_hat, cov_s1, T, N)
+    sigma_inv, mu_g, eta, kappa, _ = _kz_pieces(mu_hat, cov_s1, T, N)
     ones = np.ones(N)
-    w = eta * (S_T_inv @ mu_hat) + (1 - eta) * mu_g * (S_T_inv @ ones)
-    return (c3 / gamma) * w
+    w = eta * (sigma_inv @ mu_hat) + (1 - eta) * mu_g * (sigma_inv @ ones)
+    return (kappa / gamma) * w
 
 
 # --------------------------------------------------------------------------- #
@@ -202,34 +217,32 @@ def kan_zhou(
 def tu_zhou_sn(
     mu_hat: np.ndarray, cov_s1: np.ndarray, T: int, N: int, gamma: float = GAMMA_EMP
 ) -> tuple[np.ndarray, float]:
-    """Tu-Zhou (2011) S&N combination of the unbiased sample MV with 1/N (block F).
+    """Tu-Zhou (2011) S&N combination, Chen & Yuan (2016) Appendix D form (block F).
 
-    w_bar = (1/gamma) S_tilde^{-1} mu_hat        (unbiased sample MV)
-    theta_a^2 = adjusted squared Sharpe (KZ Eq. 51) on theta^2 = mu_hat' S_T^{-1} mu_hat
-    c1  = 2(T-N-2) / ((T-N-1)(T-N-4))
-    pi1 = w_N' S_T w_N - (2/gamma) w_N' mu_hat + theta_a^2/gamma^2
-    pi2 = (c1-1) theta_a^2/gamma^2 + c1 N/(gamma^2 T)
-    delta = pi1/(pi1+pi2)
-    w_SN = (1-delta) w_N + delta w_bar
+    Sigma_hat = cov_s1 (ddof=1). w_mv = (1/gamma) Sigma_hat^{-1} Ehat.
+    w_bar = (T-N-2)/(T-1) * w_mv = (1/gamma) Sigma_tilde^{-1} Ehat  (unbiased MV).
+    theta^2 = Ehat' Sigma_hat^{-1} Ehat;  theta_tilde^2 = adjusted (Appendix D).
+    c1 = (T-2)(T-N-2) / ((T-N-1)(T-N-4))
+    pi1 = w_e' Sigma_hat w_e - (2/gamma) w_e' Ehat + theta_tilde^2/gamma^2
+    pi2 = (c1-1) theta_tilde^2/gamma^2 + c1 N/(gamma^2 T)
+    delta = pi1/(pi1+pi2);  w_SN = (1-delta) w_e + delta w_bar.
 
     Returns (weights, delta).
     """
     ones = np.ones(N)
     w_naive = naive_weights(N)
-    S_tilde = cov_tilde(cov_s1, T, N)
-    w_bar = np.linalg.solve(S_tilde, mu_hat) / gamma  # unbiased sample MV
+    sigma_hat = np.atleast_2d(cov_s1)  # ddof=1 sample covariance (Appendix D)
+    sigma_inv = np.linalg.inv(sigma_hat)
+    # Unbiased sample MV: (T-N-2)/(T-1) * (1/gamma) Sigma_hat^{-1} Ehat.
+    w_mv = (sigma_inv @ mu_hat) / gamma
+    w_bar = (T - N - 2) / (T - 1) * w_mv
 
-    S_T = (T - 1) / T * cov_s1
-    S_T_inv = np.linalg.inv(S_T)
-    theta_sq = mu_hat @ S_T_inv @ mu_hat  # tangency squared Sharpe (S_T convention)
-    theta_a_sq = max(squared_sharpe_adjusted(theta_sq, N, T), 0.0)
+    theta_sq = mu_hat @ sigma_inv @ mu_hat  # tangency squared Sharpe (ddof=1 cov)
+    theta_a_sq = max(theta_squared_adjusted(theta_sq, N, T), 0.0)
 
-    # Tu-Zhou (2011) Eq. (10) / Chen-Yuan Appendix D coefficient. The task brief's
-    # "c1 = 2(T-N-2)/((T-N-1)(T-N-4))" drops the (T-2) factor (an apparent typo):
-    # the published c1 is (T-2)(T-N-2)/((T-N-1)(T-N-4)). We use the published form.
     c1 = (T - 2) * (T - N - 2) / ((T - N - 1) * (T - N - 4))
     pi1 = (
-        w_naive @ S_T @ w_naive
+        w_naive @ sigma_hat @ w_naive
         - 2 / gamma * (w_naive @ mu_hat)
         + theta_a_sq / gamma**2
     )
@@ -245,45 +258,39 @@ def tu_zhou_sn(
 def tu_zhou_kzn(
     mu_hat: np.ndarray, cov_s1: np.ndarray, T: int, N: int, gamma: float = GAMMA_EMP
 ) -> tuple[np.ndarray, float]:
-    """Tu-Zhou (2011) KZ&N combination of the KZ rule with 1/N (task block G).
+    """Tu-Zhou (2011) KZ&N combination, Chen & Yuan (2016) Appendix D form (block G).
 
-    Uses Tu-Zhou (2011) Eqs. (13)-(14) for pi13 and pi3, with the same adjusted
-    squared Sharpe, eta, mu_g and S_T (ML) convention as the KZ rule:
+    Uses the ddof=1 covariance Sigma_hat throughout, the RAW-psi^2 eta and Ehat_g
+    from the KZ rule, the adjusted theta_tilde^2, and Sigma_tilde in pi13's
+    quadratic terms. With k = (T-N-1)(T-N-4)/((T-2)(T-N-2)):
 
-      pi1  = w_N' S_T w_N - (2/gamma) w_N' mu_hat + theta_a^2/gamma^2
-      pi13 = theta_a^2/gamma^2 - (1/gamma) w_N' mu_hat
-           + (T-N-1)(T-N-4)/(gamma(T-2)(T-N-2)) [ eta w_N' mu_hat + (1-eta) mu_g w_N' 1 ]
-           - (T-N-1)(T-N-4)/(gamma^2(T-2)(T-N-2)) [ eta mu_hat' S_tilde^{-1} mu_hat
-                                                    + (1-eta) mu_g mu_hat' S_tilde^{-1} 1 ]
-      pi3  = theta_a^2/gamma^2
-           - (T-N-1)(T-N-4)/(gamma^2(T-2)(T-N-2)) ( theta_a^2 - (N/T) eta )
+      pi1  = w_e' Sigma_hat w_e - (2/gamma) w_e' Ehat + theta_tilde^2/gamma^2
+      pi13 = theta_tilde^2/gamma^2 - (1/gamma) w_e' Ehat
+           + (k/gamma) [ eta w_e' Ehat + (1-eta) Ehat_g w_e' 1 ]
+           - (k/gamma^2) [ eta Ehat' Sigma_tilde^{-1} Ehat
+                           + (1-eta) Ehat_g Ehat' Sigma_tilde^{-1} 1 ]
+      pi3  = theta_tilde^2/gamma^2 - (k/gamma^2) ( theta_tilde^2 - (N/T) eta )
       delta_k = (pi1 - pi13)/(pi1 - 2 pi13 + pi3)
-      w_KZN   = (1-delta_k) w_N + delta_k w_KZ
+      w_KZN   = (1-delta_k) w_e + delta_k w_KZ
 
     Returns (weights, delta_k).
     """
     ones = np.ones(N)
     w_naive = naive_weights(N)
-
-    S_T = (T - 1) / T * cov_s1
-    S_T_inv = np.linalg.inv(S_T)
-    mu_g = (ones @ S_T_inv @ mu_hat) / (ones @ S_T_inv @ ones)
-    diff = mu_hat - mu_g * ones
-    psi_hat_sq = diff @ S_T_inv @ diff
-    eta = max(squared_sharpe_adjusted(psi_hat_sq, N, T), 0.0)
-    eta = eta / (eta + N / T)
-
-    theta_sq = mu_hat @ S_T_inv @ mu_hat
-    theta_a_sq = max(squared_sharpe_adjusted(theta_sq, N, T), 0.0)
-
-    # S_tilde appears in pi13's quadratic terms (Tu-Zhou use their S_tilde ~ Eq. 13).
+    sigma_hat = np.atleast_2d(cov_s1)  # ddof=1 (Appendix D)
+    sigma_inv = np.linalg.inv(sigma_hat)
     S_tilde = cov_tilde(cov_s1, T, N)
     S_tilde_inv = np.linalg.inv(S_tilde)
+
+    # Reuse the KZ pieces: Ehat_g and eta on the RAW psi^2, ddof=1 covariance.
+    _, mu_g, eta, _, _ = _kz_pieces(mu_hat, cov_s1, T, N)
+    theta_sq = mu_hat @ sigma_inv @ mu_hat
+    theta_a_sq = max(theta_squared_adjusted(theta_sq, N, T), 0.0)
 
     k = (T - N - 1) * (T - N - 4) / ((T - 2) * (T - N - 2))  # shared coefficient
 
     pi1 = (
-        w_naive @ S_T @ w_naive
+        w_naive @ sigma_hat @ w_naive
         - 2 / gamma * (w_naive @ mu_hat)
         + theta_a_sq / gamma**2
     )

@@ -14,7 +14,7 @@ from subspace_mv.empirical_portfolios import (
     kan_zhou,
     naive_weights,
     sample_mv,
-    squared_sharpe_adjusted,
+    theta_squared_adjusted,
     tu_zhou_kzn,
     tu_zhou_sn,
     unregularized_incomplete_beta,
@@ -68,11 +68,14 @@ def test_unregularized_incomplete_beta_matches_scipy():
 
 
 def test_adjusted_squared_sharpe_shrinks_toward_zero(small_panel):
-    """theta_a^2 should be below the raw plug-in squared Sharpe (bias correction)."""
+    """theta_tilde^2 should be below the raw plug-in squared Sharpe (bias correction).
+
+    Appendix D uses the ddof=1 covariance for theta^2.
+    """
     R, mu_hat, N, T = small_panel
-    S_T = cov_ml(R)
-    theta_sq = mu_hat @ np.linalg.inv(S_T) @ mu_hat
-    theta_a = squared_sharpe_adjusted(theta_sq, N, T)
+    S1 = cov_ddof1(R)
+    theta_sq = mu_hat @ np.linalg.inv(S1) @ mu_hat
+    theta_a = theta_squared_adjusted(theta_sq, N, T)
     assert theta_a < theta_sq
     assert theta_a > 0  # positive for this well-conditioned draw
 
@@ -134,12 +137,15 @@ def test_combination_rules_return_delta_in_record(small_panel):
 
 
 def test_kan_zhou_three_fund_combines_tangency_and_gmv(small_panel):
-    """KZ weight lies in span{S_T^{-1} mu_hat, S_T^{-1} 1} (a three-fund rule)."""
+    """KZ weight lies in span{Sigma_hat^{-1} mu_hat, Sigma_hat^{-1} 1} (three-fund).
+
+    Appendix D uses the ddof=1 sample covariance.
+    """
     R, mu_hat, N, T = small_panel
     S1 = cov_ddof1(R)
-    S_T_inv = np.linalg.inv(cov_ml(R))
+    sigma_inv = np.linalg.inv(S1)
     ones = np.ones(N)
-    basis = np.column_stack([S_T_inv @ mu_hat, S_T_inv @ ones])
+    basis = np.column_stack([sigma_inv @ mu_hat, sigma_inv @ ones])
     w = kan_zhou(mu_hat, S1, T, N, gamma=3.0)
     # Projection residual onto the 2-D span should be ~0.
     coef, *_ = np.linalg.lstsq(basis, w, rcond=None)

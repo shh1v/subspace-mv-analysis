@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from subspace_mv.empirical_data import EVAL_END, EVAL_START, N_EVAL_MONTHS
+from subspace_mv.empirical_data import EVAL_END, EVAL_START
 from subspace_mv.empirical_experiments import (
     STRATEGY_ORDER,
     historical_sharpe,
@@ -52,18 +52,31 @@ def test_historical_sharpe_drops_nan():
     assert historical_sharpe(r) == pytest.approx(finite.mean() / finite.std(ddof=1))
 
 
-def test_rolling_produces_600_evaluation_months():
+def _block_months():
+    """The 1961-2010 block of the synthetic index (600 months)."""
+    months = np.asarray(_synthetic_excess().index)
+    return months[(months >= EVAL_START) & (months <= EVAL_END)]
+
+
+def test_rolling_eval_window_shrinks_with_T():
+    """Eval period is the 1961-2010 block minus the leading T months (Section 3.2).
+
+    The estimation window is drawn from within the block, so eval count = 600 - T,
+    the first eval month is block[T], and the last is Dec 2010.
+    """
     excess = _synthetic_excess()
-    res = run_rolling(excess, universe=10, T=120, gamma=3.0)
-    assert len(res.dates) == N_EVAL_MONTHS
-    assert res.dates[0] == EVAL_START
-    assert res.dates[-1] == EVAL_END
-    for s in STRATEGY_ORDER:
-        assert res.returns[s].shape == (N_EVAL_MONTHS,)
+    block = _block_months()
+    for T in (60, 120, 240):
+        res = run_rolling(excess, universe=10, T=T, gamma=3.0)
+        assert len(res.dates) == len(block) - T
+        assert res.dates[0] == block[T]
+        assert res.dates[-1] == EVAL_END
+        for s in STRATEGY_ORDER:
+            assert res.returns[s].shape == (len(block) - T,)
 
 
 def test_rolling_all_strategies_finite_when_applicable():
-    """With T > N + 2 and gap-free data, every strategy yields 600 finite returns."""
+    """With T > N + 2 and gap-free data, every strategy yields finite returns."""
     excess = _synthetic_excess(n_assets=10)
     res = run_rolling(excess, universe=10, T=120, gamma=3.0)
     for s in STRATEGY_ORDER:
@@ -73,47 +86,40 @@ def test_rolling_all_strategies_finite_when_applicable():
 def test_first_eval_month_uses_exactly_preceding_T():
     """The weight for the first eval month depends only on the prior T months.
 
-    We perturb the evaluation month's own return and the months at/after it; the
-    realized weights (hence the naive-independent sample-MV return decomposition)
-    must be unchanged, proving no look-ahead.
+    Perturbing the data from the first eval month onward must not change d_hat or
+    the available-asset count, which are pure functions of the estimation window.
     """
     excess = _synthetic_excess()
     T = 120
+    block = _block_months()
     res_a = run_rolling(excess, universe=10, T=T, gamma=3.0)
 
-    # Mutate everything from the FIRST eval month onward; weights for that month
-    # (estimated on the preceding T months) must be identical, so the realized
-    # return equals w . (mutated eval row). We instead verify via d_hat + n_assets
-    # which are pure functions of the estimation window.
-    first_t_idx = list(excess.index).index(EVAL_START)
+    first_eval_idx = list(excess.index).index(block[T])
     mutated = excess.copy()
-    mutated.iloc[first_t_idx:] += 10.0  # huge shift from eval month onward
+    mutated.iloc[first_eval_idx:] += 10.0  # shift from the first eval month onward
     res_b = run_rolling(mutated, universe=10, T=T, gamma=3.0)
 
-    # d_hat and available-asset counts come only from the estimation window,
-    # which is identical across the two runs -> must match exactly.
     np.testing.assert_array_equal(res_a.d_hat, res_b.d_hat)
     np.testing.assert_array_equal(res_a.n_assets_used, res_b.n_assets_used)
 
 
 def test_look_ahead_free_weights_independent_of_future():
-    """Changing returns strictly after the estimation window cannot change weights.
+    """Shifting the eval-month row by c changes the naive return by exactly c.
 
-    For the first eval month, shifting data from the eval month onward changes the
-    realized return only through the (mutated) eval-month row, by exactly
-    w . shift. We confirm the implied weight vector is unchanged.
+    Naive weights are 1/N (sum to 1) and depend on no data, so a +c shift of the
+    first eval month's returns raises that month's naive return by exactly c,
+    confirming weights do not peek at the eval month.
     """
     excess = _synthetic_excess()
     T = 120
-    first_t_idx = list(excess.index).index(EVAL_START)
-    # Baseline realized naive return at the first eval month.
+    block = _block_months()
     res = run_rolling(excess, universe=10, T=T, gamma=3.0)
     base_naive = res.returns["naive"][0]
-    # Naive weights are 1/N regardless; shifting the eval row by +c changes the
-    # naive return by exactly c (since sum of 1/N weights = 1).
+
+    first_eval_idx = list(excess.index).index(block[T])
     c = 0.5
     mutated = excess.copy()
-    mutated.iloc[first_t_idx] += c
+    mutated.iloc[first_eval_idx] += c
     res2 = run_rolling(mutated, universe=10, T=T, gamma=3.0)
     assert res2.returns["naive"][0] == pytest.approx(base_naive + c)
 
